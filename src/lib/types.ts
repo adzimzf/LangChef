@@ -83,6 +83,8 @@ export type QuizTask = {
   grammar: GrammarInfo | null
   /** Level check: a grammar pattern below the learner's level, asked once */
   placement: boolean
+  /** Word card with fewer than 4 example sentences: Review asks `db_add_examples` in the background */
+  examples_needed: boolean
 }
 
 export type QuizAnswer = {

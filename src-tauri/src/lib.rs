@@ -202,6 +202,7 @@ pub fn run() {
             quiz::db_session_save_meaning,
             quiz::db_session_skip_card,
             quiz::db_generate_missing_meanings,
+            quiz::db_add_examples,
             // Words
             words::db_list_known_words,
             words::db_add_known_word,
