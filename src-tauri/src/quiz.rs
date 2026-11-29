@@ -461,11 +461,6 @@ fn usable_examples(detail: &CardDetail, word: &str) -> Vec<SentenceParts> {
         .collect()
 }
 
-/// One of the card's example sentences that contains the word, picked at random.
-fn pick_example(detail: &CardDetail, word: &str, rng: &mut impl Rng) -> Option<SentenceParts> {
-    usable_examples(detail, word).choose(rng).cloned()
-}
-
 /// Whether the card's questions today show the word in a sentence: about half the cards each
 /// day, the same ones all day, a different half the next.
 fn in_sentence_today(card_id: &str, date: &str) -> bool {
@@ -1796,7 +1791,7 @@ mod tests {
         ));
         assert_eq!(d.more_examples.len(), 2);
         let mut rng = rand::thread_rng();
-        let seen: HashSet<String> = (0..200).filter_map(|_| pick_example(&d, "散歩", &mut rng)).map(|s| s.before).collect();
+        let seen: HashSet<String> = (0..200).filter_map(|_| usable_examples(&d, "散歩").choose(&mut rng).cloned()).map(|s| s.before).collect();
         assert_eq!(seen, HashSet::from(["公園を".to_string(), "犬と".to_string()]));
     }
 
@@ -2006,6 +2001,7 @@ mod tests {
             draft: None,
             grammar: None,
             placement: false,
+            examples_needed: false,
             answer: NONE_ANSWER.into(),
             fix: String::new(),
             statement_true: false,
