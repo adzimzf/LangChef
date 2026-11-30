@@ -18,7 +18,7 @@ import {
 } from '@ant-design/icons'
 import GoogleDriveBackup from '../components/GoogleDriveBackup'
 import ProviderGuide from '../components/ProviderGuide'
-import { t, lang, switchExplainLang, errorText, type ExplainLang } from '../lib/i18n'
+import { t, lang, switchExplainLang, errorText, formatNumber, type ExplainLang } from '../lib/i18n'
 import { PROVIDER_PRESETS, TRANSLATION_REPORT_URL, type ProviderPreset } from '../lib/providers'
 import { readFlag, writeFlag, CHAT_HINTS_KEY, ROMAJI_KEY, ROMAJI_INPUT_KEY } from '../lib/prefs'
 import GrammarPlanSettings from '../components/GrammarPlanSettings'
@@ -58,10 +58,18 @@ export default function Settings() {
   const [kanaMessage, setKanaMessage] = useState('')
   const [aidsOpen, setAidsOpen] = useState(false)
   const [appVersion, setAppVersion] = useState('')
+  // Saved in the database right away (no Save button), like the grammar plan.
+  const [sentenceShare, setSentenceShare] = useState<number | null>(null)
 
   useEffect(() => {
     getVersion().then(setAppVersion).catch(() => {})
+    invoke<number>('db_get_sentence_share').then(setSentenceShare).catch(() => {})
   }, [])
+
+  // The slider moves freely; the value is saved when it is let go.
+  function saveSentenceShare(percent: number) {
+    invoke<number>('db_set_sentence_share', { percent }).then(setSentenceShare).catch(() => {})
+  }
 
   // Track the last-saved values to detect changes and enable cancel
   const savedValues = useRef({ apiHost: '', apiKey: '', model: '', vocabModel: '', maxReviews: String(MAX_REVIEWS_DEFAULT), maxNewCards: String(MAX_NEW_CARDS_DEFAULT), maxDifficultWords: String(MAX_DIFFICULT_WORDS_DEFAULT), maxKnownWords: String(MAX_KNOWN_WORDS_DEFAULT), chatCustomPrompt: '' })
@@ -384,7 +392,7 @@ export default function Settings() {
               {t('settings.maxReviewsHint', { n: Math.max(1, parseInt(maxReviews, 10) || MAX_REVIEWS_DEFAULT) })}
             </p>
           </div>
-          <div className="px-4 py-3">
+          <div className="px-4 py-3 border-b border-gray-50">
             <label className="flex items-center gap-2 text-sm text-gray-500 mb-1.5">
               <BookOutlined />
               {t('settings.maxNew')}
@@ -401,6 +409,27 @@ export default function Settings() {
               {t('settings.maxNewHint', { n: Math.max(0, parseInt(maxNewCards, 10) || MAX_NEW_CARDS_DEFAULT) })}
             </p>
           </div>
+          {sentenceShare !== null && (
+            <div className="px-4 py-3">
+              <label htmlFor="sentence-share" className="flex items-center justify-between gap-2 text-sm text-gray-500 mb-1.5">
+                <span className="flex items-center gap-2"><BookOutlined />{t('settings.sentenceShare')}</span>
+                <span className="text-[15px] font-semibold text-gray-800 tabular-nums">{formatNumber(sentenceShare / 100, { style: 'percent' })}</span>
+              </label>
+              <input
+                id="sentence-share"
+                type="range"
+                min={10}
+                max={100}
+                step={10}
+                value={sentenceShare}
+                onChange={(e) => setSentenceShare(Number(e.target.value))}
+                onPointerUp={(e) => saveSentenceShare(Number(e.currentTarget.value))}
+                onKeyUp={(e) => saveSentenceShare(Number(e.currentTarget.value))}
+                className="w-full h-8 accent-blue-500"
+              />
+              <p className="text-xs text-gray-400 mt-1">{t('settings.sentenceShareHint')}</p>
+            </div>
+          )}
         </div>
       </div>
 

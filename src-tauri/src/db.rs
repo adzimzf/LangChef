@@ -264,6 +264,9 @@ pub fn prepare_db(conn: &Connection) -> Result<(), String> {
     let _ = conn.execute("ALTER TABLE review_items ADD COLUMN placement INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_review_items_grammar ON review_items(grammar_id)", []);
     let _ = conn.execute("ALTER TABLE review_answers ADD COLUMN placement INTEGER NOT NULL DEFAULT 0", []);
+    // The question's time limit and the part of it given for reading the question's text.
+    let _ = conn.execute("ALTER TABLE review_answers ADD COLUMN read_ms INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE review_answers ADD COLUMN time_limit_ms INTEGER NOT NULL DEFAULT 0", []);
     // When a card was last graded (seconds): FSRS needs the days since then, not since it was due.
     // Filled once from the answer log; cards without answers fall back to due date minus interval.
     if conn.execute("ALTER TABLE review_items ADD COLUMN last_review INTEGER", []).is_ok() {
