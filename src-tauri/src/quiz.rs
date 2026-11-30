@@ -48,6 +48,11 @@ const HARD_OPTIONS: usize = 2;
 const OVERRIDES_PER_DAY: i64 = 1;
 /// Past answers needed before the user's own usual time replaces the default.
 const MIN_TIMING_SAMPLES: usize = 8;
+/// Share of word cards (0–255 of 256) whose questions show the word underlined in one of its
+/// example sentences instead of on its own; picked per card per day.
+const SENTENCE_SHARE: u8 = 128;
+/// Example sentences (containing the word) every word card should have; fewer → topped up by AI.
+pub const MIN_EXAMPLES: usize = 4;
 
 // ---------------------------------------------------------------------------
 // Card detail parsing
@@ -213,6 +218,10 @@ pub struct QuizTask {
     /// A level check: a grammar card below the learner's level, asked once before it is taught.
     #[serde(default)]
     pub placement: bool,
+    /// Word card with fewer than MIN_EXAMPLES usable example sentences: the frontend asks
+    /// `db_add_examples` for the rest in the background.
+    #[serde(default)]
+    pub examples_needed: bool,
     #[serde(skip_serializing, default)]
     answer: String,
     /// Find the mistake: the corrected chunk.
@@ -242,6 +251,7 @@ impl QuizTask {
             draft: None,
             grammar: None,
             placement: false,
+            examples_needed: false,
             answer: detail.meaning.clone(),
             fix: String::new(),
             statement_true: false,
@@ -443,12 +453,18 @@ fn split_sentence(example: &str, word: &str, translation: &str) -> Option<Senten
     })
 }
 
-/// One of the card's example sentences that contains the word, picked at random.
-fn pick_example(detail: &CardDetail, word: &str, rng: &mut impl Rng) -> Option<SentenceParts> {
-    let all = std::iter::once((detail.example.as_str(), detail.example_meaning.as_str()))
-        .chain(detail.more_examples.iter().map(|e| (e.sentence.as_str(), e.meaning.as_str())));
-    let usable: Vec<SentenceParts> = all.filter_map(|(s, m)| split_sentence(s, word, m)).collect();
-    usable.choose(rng).cloned()
+/// The card's example sentences that contain the word.
+fn usable_examples(detail: &CardDetail, word: &str) -> Vec<SentenceParts> {
+    std::iter::once((detail.example.as_str(), detail.example_meaning.as_str()))
+        .chain(detail.more_examples.iter().map(|e| (e.sentence.as_str(), e.meaning.as_str())))
+        .filter_map(|(s, m)| split_sentence(s, word, m))
+        .collect()
+}
+
+/// Whether the card's questions today show the word in a sentence: about half the cards each
+/// day, the same ones all day, a different half the next.
+fn in_sentence_today(card_id: &str, date: &str) -> bool {
+    blake3::hash(format!("{date}:{card_id}").as_bytes()).as_bytes()[0] < SENTENCE_SHARE
 }
 
 fn draft_text(conn: &Connection, id: &str) -> Result<Option<String>, String> {
@@ -491,7 +507,8 @@ fn build_task(conn: &Connection, card: &ReviewItem, meaning_just_shown: bool, rn
     let hint_available = card.language.as_deref() == Some("ja")
         && card.content.chars().any(is_cjk)
         && is_kana(&detail.reading);
-    let sentence = pick_example(&detail, &card.content, rng);
+    let examples = usable_examples(&detail, &card.content);
+    let sentence = examples.choose(rng).cloned();
     let readings = if hint_available { reading_distractors(&detail.reading, &candidates, 3, rng) } else { vec![] };
 
     let kind = if pool.is_empty() {
@@ -522,6 +539,14 @@ fn build_task(conn: &Connection, card: &ReviewItem, meaning_just_shown: bool, rn
     task.hint_available = hint_available && kind != KIND_READING;
     task.easy_allowed = mature && (kind == KIND_RECALL || kind == KIND_CONTEXT);
     task.guessable = is_guessable(kind, &card.state);
+    task.examples_needed = examples.len() < MIN_EXAMPLES;
+    // Context always asks about the sentence; other questions (not a new card's intro) show the
+    // word underlined in a sentence on the days the card is picked. The translation stays hidden
+    // until the answer.
+    let sentence_kinds = [KIND_CHOICE, KIND_TRUE_FALSE, KIND_RECALL, KIND_READING];
+    if kind == KIND_CONTEXT || (sentence_kinds.contains(&kind) && in_sentence_today(&card.id, &today())) {
+        task.sentence = sentence;
+    }
     let correct = QuizOption { text: detail.meaning.clone(), item_id: Some(card.id.clone()) };
 
     match kind {
@@ -533,9 +558,6 @@ fn build_task(conn: &Connection, card: &ReviewItem, meaning_just_shown: bool, rn
         KIND_CHOICE | KIND_CONTEXT => {
             task.options = pool.into_iter().take(3).chain(std::iter::once(correct)).collect();
             task.options.shuffle(rng);
-            if kind == KIND_CONTEXT {
-                task.sentence = sentence;
-            }
         }
         KIND_RECALL => {
             let leave_out = pool.len() >= 4 && rng.gen_bool(NONE_CORRECT_CHANCE);
@@ -1460,6 +1482,109 @@ pub async fn db_generate_missing_meanings(
     Ok(GenerateAllResult { generated, failed })
 }
 
+/// Tops a word card up to MIN_EXAMPLES example sentences with the word: asks the AI for the
+/// missing ones (translations in the explanation language) and appends them to `more_examples`,
+/// leaving the rest of the back as it is. Returns how many were added.
+#[tauri::command]
+pub async fn db_add_examples(
+    app: tauri::AppHandle,
+    api_host: String,
+    api_key: String,
+    model: String,
+    card_id: String,
+) -> Result<usize, String> {
+    let (card, explain) = {
+        let conn = open_db(&app)?;
+        (fetch_review_item(&conn, &card_id)?, explain_lang(&conn))
+    };
+    let Some(card) = card.filter(|c| !c.is_grammar()) else { return Ok(0) };
+    let detail = parse_detail(card.detail.as_deref());
+    let have: Vec<String> = usable_examples(&detail, &card.content)
+        .into_iter()
+        .map(|s| format!("{}{}{}", s.before, s.target, s.after))
+        .collect();
+    if detail.meaning.is_empty() || have.len() >= MIN_EXAMPLES {
+        return Ok(0);
+    }
+    let need = MIN_EXAMPLES - have.len();
+    let language = card.language.clone().unwrap_or_else(|| "ja".to_string());
+    let lang_name = crate::locale::lang_name(&language);
+    let explain_name = crate::locale::lang_name(&explain);
+    let prompt = format!(
+        "You are a language learning assistant. Write {need} natural example sentences in {lang_name} for the word/phrase \"{word}\" (meaning: {meaning}).\n\
+        Each sentence must contain \"{word}\" written exactly as given, use it in that meaning, and be in a different everyday situation from the others and from these existing ones:\n{existing}\n\
+        Return ONLY this JSON object: {{\"examples\": [{{\"sentence\": \"sentence in {lang_name}\", \"meaning\": \"its {explain_name} translation\"}}]}}\n\
+        Translate directly from {lang_name} into {explain_name}, not via another language.",
+        word = card.content,
+        meaning = detail.meaning,
+        existing = have.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n"),
+    );
+    let translations = |raw: &str| {
+        serde_json::from_str::<serde_json::Value>(crate::chat::json_part(raw))
+            .ok()
+            .and_then(|v| v.get("examples").cloned())
+            .and_then(|v| serde_json::from_value::<Vec<ExampleSentence>>(v).ok())
+            .map(|l| l.into_iter().map(|e| e.meaning).collect::<Vec<_>>().join(" "))
+            .unwrap_or_default()
+    };
+    let raw = crate::chat::complete_explained(&api_host, &api_key, &model, &prompt, &explain, translations).await?;
+    let new: Vec<ExampleSentence> = serde_json::from_str::<serde_json::Value>(crate::chat::json_part(&raw))
+        .ok()
+        .and_then(|v| v.get("examples").cloned())
+        .and_then(|v| serde_json::from_value::<Vec<ExampleSentence>>(v).ok())
+        .unwrap_or_default();
+
+    // The back may have changed while the AI was writing: merge into what is stored now.
+    let conn = open_db(&app)?;
+    let Some(card) = fetch_review_item(&conn, &card_id)? else { return Ok(0) };
+    let Some(updated) = with_examples(card.detail.as_deref(), &card.content, new) else { return Ok(0) };
+    let added = updated.1;
+    conn.execute(
+        "UPDATE review_items SET detail = ?1, meaning_lang = CASE WHEN meaning_lang = '*' THEN '*' ELSE ?2 END WHERE id = ?3",
+        params![updated.0, explain, card_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(added)
+}
+
+/// The stored back with new examples appended to `more_examples` (only ones that contain the word
+/// and aren't there yet, up to MIN_EXAMPLES in all), and how many went in. None when nothing is added.
+fn with_examples(raw: Option<&str>, word: &str, new: Vec<ExampleSentence>) -> Option<(String, usize)> {
+    let detail = parse_detail(raw);
+    if detail.meaning.is_empty() {
+        return None;
+    }
+    let mut seen: HashSet<String> = std::iter::once(detail.example.clone())
+        .chain(detail.more_examples.iter().map(|e| e.sentence.clone()))
+        .collect();
+    let room = MIN_EXAMPLES.saturating_sub(usable_examples(&detail, word).len());
+    let new: Vec<ExampleSentence> = CardDetail::clean_examples(&new)
+        .into_iter()
+        .filter(|e| e.sentence.contains(word) && !e.meaning.is_empty() && seen.insert(e.sentence.clone()))
+        .take(room)
+        .collect();
+    if new.is_empty() {
+        return None;
+    }
+    let added = new.len();
+    let raw = raw.unwrap_or("").trim();
+    let json = match (raw.find('{'), raw.rfind('}')) {
+        (Some(s), Some(e)) if e > s => serde_json::from_str::<serde_json::Value>(&raw[s..=e]).ok(),
+        _ => None,
+    };
+    let text = match json {
+        Some(serde_json::Value::Object(mut obj)) => {
+            let mut list = detail.more_examples;
+            list.extend(new);
+            obj.insert("more_examples".into(), serde_json::to_value(list).ok()?);
+            serde_json::Value::Object(obj).to_string()
+        }
+        // A plain-text meaning (CSV import) becomes a JSON back with the examples.
+        _ => serde_json::to_string(&CardDetail { more_examples: new, ..detail }).ok()?,
+    };
+    Some((text, added))
+}
+
 #[derive(Serialize)]
 pub struct MixedUp {
     pub word: String,
@@ -1595,6 +1720,33 @@ pub fn db_session_summary(app: tauri::AppHandle, language: String) -> Result<Ses
 mod tests {
     use super::*;
 
+    #[test]
+    fn about_half_the_cards_show_a_sentence_each_day() {
+        let ids: Vec<String> = (0..1000).map(|i| format!("card{i}")).collect();
+        let picked = |date: &str| ids.iter().filter(|id| in_sentence_today(id, date)).cloned().collect::<HashSet<_>>();
+        let (a, b) = (picked("2026-11-29"), picked("2026-11-30"));
+        assert!((420..580).contains(&a.len()), "{}", a.len());
+        assert_eq!(a, picked("2026-11-29"), "the same cards all day");
+        assert_ne!(a, b, "another half the next day");
+    }
+
+    #[test]
+    fn examples_top_up_to_four_and_keep_the_back() {
+        let raw = r#"{"reading":"さんぽ","meaning":"walk","part_of_speech":"noun","example":"公園を散歩する。","example_meaning":"Walk in the park.","more_examples":[{"sentence":"犬と散歩した。","meaning":"I walked the dog."}]}"#;
+        let ex = |s: &str| ExampleSentence { sentence: s.into(), meaning: "m".into() };
+        let new = vec![ex("犬と散歩した。"), ex("走った。"), ex("朝に散歩します。"), ex("夜の散歩。"), ex("雨でも散歩。")];
+        let (text, added) = with_examples(Some(raw), "散歩", new).unwrap();
+        assert_eq!(added, 2, "duplicates and sentences without the word are dropped, and it stops at four");
+        let d = parse_detail(Some(&text));
+        assert_eq!((d.reading.as_str(), d.meaning.as_str()), ("さんぽ", "walk"));
+        assert_eq!(usable_examples(&d, "散歩").len(), MIN_EXAMPLES);
+        assert!(with_examples(Some(&text), "散歩", vec![ex("昼に散歩。")]).is_none());
+
+        let (text, _) = with_examples(Some("walk"), "散歩", vec![ex("朝に散歩します。")]).unwrap();
+        let d = parse_detail(Some(&text));
+        assert_eq!((d.meaning.as_str(), d.more_examples.len()), ("walk", 1), "a plain-text meaning keeps its meaning");
+    }
+
     fn input(kind: &str, correct: bool, elapsed_ms: i64, mature: bool) -> GradeInput<'_> {
         GradeInput {
             kind,
@@ -1639,7 +1791,7 @@ mod tests {
         ));
         assert_eq!(d.more_examples.len(), 2);
         let mut rng = rand::thread_rng();
-        let seen: HashSet<String> = (0..200).filter_map(|_| pick_example(&d, "散歩", &mut rng)).map(|s| s.before).collect();
+        let seen: HashSet<String> = (0..200).filter_map(|_| usable_examples(&d, "散歩").choose(&mut rng).cloned()).map(|s| s.before).collect();
         assert_eq!(seen, HashSet::from(["公園を".to_string(), "犬と".to_string()]));
     }
 
@@ -1849,6 +2001,7 @@ mod tests {
             draft: None,
             grammar: None,
             placement: false,
+            examples_needed: false,
             answer: NONE_ANSWER.into(),
             fix: String::new(),
             statement_true: false,

@@ -79,6 +79,19 @@ function TimerBar({ startedAt }: { startedAt: number }) {
 
 type Sentence = NonNullable<QuizTask['sentence']>
 
+/** A word's example sentence with the word underlined (furigana on it when `showReading`). */
+function WordSentence({ sentence, reading, showReading, size = 'text-xl' }: { sentence: Sentence; reading: string; showReading: boolean; size?: string }) {
+  return (
+    <div className={`${size} leading-loose`}>
+      {sentence.before}
+      <span className="underline decoration-2 decoration-blue-500 underline-offset-[6px] text-blue-600 font-semibold">
+        <Furigana word={sentence.target} reading={reading} show={showReading} />
+      </span>
+      {sentence.after}
+    </div>
+  )
+}
+
 /** A sentence with the pattern marked, or with a blank where it goes (`fill` fills the blank). */
 function GrammarSentence({ sentence, fill }: { sentence: Sentence; fill?: string }) {
   const target = fill ?? sentence.target
@@ -211,14 +224,8 @@ export function ReviewQuiz({ task, submitting, onAnswer }: {
               </button>
             ))}
           </div>
-        ) : task.kind === 'context' && task.sentence ? (
-          <div className="text-xl leading-loose">
-            {task.sentence.before}
-            <mark className="bg-blue-50 text-blue-600 rounded px-1">
-              <Furigana word={task.sentence.target} reading={task.reading} show={hintUsed} />
-            </mark>
-            {task.sentence.after}
-          </div>
+        ) : !isGrammar && task.sentence && phase !== 'intro' ? (
+          <WordSentence sentence={task.sentence} reading={task.reading} showReading={hintUsed && task.kind !== 'reading'} />
         ) : (
           <Word word={task.word} reading={task.kind === 'reading' ? '' : task.reading} showReading={hintUsed || phase === 'intro'} />
         )}
@@ -319,12 +326,17 @@ export function QuizVerdictView({ task, result, details, onNext, onOverride, ove
         <GrammarChip task={task} />
         <Word word={task.word} reading={task.reading} showReading size="text-3xl" />
         <div className="text-sm text-gray-500">{task.meaning}</div>
+        {!task.grammar && task.sentence && (
+          <div className="mt-2">
+            <WordSentence sentence={task.sentence} reading={task.reading} showReading size="text-base" />
+          </div>
+        )}
         {(task.kind === 'grammar_meaning' || task.kind === 'grammar_gap') && task.sentence && (
           <div className="mt-2">
             <GrammarSentence sentence={task.sentence} fill={task.kind === 'grammar_gap' ? v.correct_answer : undefined} />
           </div>
         )}
-        {(task.kind === 'context' || task.kind === 'grammar_meaning' || task.kind === 'grammar_gap' || task.kind === 'grammar_mistake') && task.sentence?.translation && (
+        {(!task.grammar || task.kind === 'grammar_meaning' || task.kind === 'grammar_gap' || task.kind === 'grammar_mistake') && task.sentence?.translation && (
           <div className="text-xs text-gray-400 mt-1">{task.sentence.translation}</div>
         )}
       </div>

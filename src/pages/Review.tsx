@@ -113,6 +113,17 @@ export default function Review() {
   const maxReviews = getMaxReviews()
   const maxNewCards = getMaxNewCards()
 
+  // Cards short of example sentences get the rest from the AI in the background, once per visit.
+  const examplesAsked = useRef(new Set<string>())
+  useEffect(() => {
+    const id = currentCard?.id
+    if (!id || !currentTask?.examples_needed || examplesAsked.current.has(id)) return
+    const api = getApiConfig()
+    if (!api.ready) return
+    examplesAsked.current.add(id)
+    invoke<number>('db_add_examples', { apiHost: api.apiHost, apiKey: api.apiKey, model: api.model, cardId: id }).catch(() => {})
+  }, [currentCard?.id, currentTask])
+
   useEffect(() => {
     loadItems()
   }, [])
