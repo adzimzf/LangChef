@@ -7,17 +7,7 @@ import { TARGET_LANGUAGES } from '../lib/languages'
 
 type PlanChange = { level?: string; newPerDay?: number; checksPerDay?: number; speedUp?: boolean }
 
-/** A setting row with − / + buttons. `format` shows the value (e.g. as a percentage). */
-export function Stepper({ label, hint, value, onChange, min = 0, max = Infinity, step = 1, format = String }: {
-  label: string
-  hint: string
-  value: number
-  onChange: (n: number) => void
-  min?: number
-  max?: number
-  step?: number
-  format?: (n: number) => string
-}) {
+function Stepper({ label, hint, value, onChange }: { label: string; hint: string; value: number; onChange: (n: number) => void }) {
   const btn = 'w-10 h-10 shrink-0 flex items-center justify-center rounded-xl border-[1.5px] border-gray-200 text-gray-700 hover:bg-gray-50 disabled:opacity-40'
   return (
     <div className="px-4 py-3 border-b border-gray-50 flex items-center gap-3">
@@ -25,11 +15,11 @@ export function Stepper({ label, hint, value, onChange, min = 0, max = Infinity,
         <div className="text-sm text-gray-700">{label}</div>
         <div className="text-xs text-gray-400">{hint}</div>
       </div>
-      <button type="button" className={btn} disabled={value <= min} onClick={() => onChange(Math.max(min, value - step))} aria-label={t('grammarPlan.fewer', { what: label })}>
+      <button type="button" className={btn} disabled={value <= 0} onClick={() => onChange(value - 1)} aria-label={t('grammarPlan.fewer', { what: label })}>
         <MinusOutlined />
       </button>
-      <span className="min-w-6 text-center text-[15px] font-semibold tabular-nums">{format(value)}</span>
-      <button type="button" className={btn} disabled={value >= max} onClick={() => onChange(Math.min(max, value + step))} aria-label={t('grammarPlan.more', { what: label })}>
+      <span className="w-6 text-center text-[15px] font-semibold tabular-nums">{value}</span>
+      <button type="button" className={btn} onClick={() => onChange(value + 1)} aria-label={t('grammarPlan.more', { what: label })}>
         <PlusOutlined />
       </button>
     </div>
