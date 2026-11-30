@@ -85,6 +85,8 @@ export type QuizTask = {
   placement: boolean
   /** Word card with fewer than 4 example sentences: Review asks `db_add_examples` in the background */
   examples_needed: boolean
+  /** Time for this question (ms), longer for more text; the timer bar fills over it. */
+  time_limit_ms: number
 }
 
 export type QuizAnswer = {
@@ -154,7 +156,7 @@ export type ConfusionDiff = {
 }
 
 /** Why a card got its grade (code from quiz.rs `compute_grade`, translated by the frontend) */
-export type GradeReason = { code: string; ms?: number }
+export type GradeReason = { code: string; ms?: number; pct?: number }
 
 export type AnswerResult = SessionProgress & {
   verdict: AnswerVerdict

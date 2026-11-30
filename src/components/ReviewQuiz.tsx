@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
+import { invoke } from '@tauri-apps/api/core'
 import type { ReactNode } from 'react'
 import { BulbOutlined } from '@ant-design/icons'
 import { NONE_ANSWER } from '../lib/types'
 import { burstConfetti } from './Motion'
 import { MixupDiff } from './MixupDiff'
+import { renderFurigana } from '../lib/furigana'
 import type { AnswerResult, CardDetail, GradeReason, GrammarInfo, QuizAnswer, QuizTask, SessionSummary } from '../lib/types'
 import { t, lang as explainLang, formatInMinutes, formatSeconds, languageName, partOfSpeechLabel } from '../lib/i18n'
 
@@ -35,7 +37,7 @@ const KIND_LABEL: Record<string, string> = {
 
 /** A grade reason from Rust, in the learner's language. */
 function reasonText(r: GradeReason): string {
-  return t(`reason.${r.code}`, { time: r.ms != null ? formatSeconds(r.ms) : '' })
+  return t(`reason.${r.code}`, { time: r.ms != null ? formatSeconds(r.ms) : '', pct: r.pct ?? '' })
 }
 
 const optionBase = 'w-full text-left px-4 py-3 rounded-2xl bg-white border-[1.5px] border-gray-200 text-sm font-medium hover:border-blue-300 active:bg-gray-50 active:scale-[.98] transition disabled:opacity-60'
@@ -58,18 +60,19 @@ function Word({ word, reading, showReading, size = 'text-4xl' }: { word: string;
   )
 }
 
-/** Fills over 10 seconds so the user feels the clock without a number to stare at. */
-function TimerBar({ startedAt }: { startedAt: number }) {
+/** Fills over the question's time limit (longer for more text) so the user feels the clock
+ *  without a number to stare at. A full bar means a right answer counts as Hard. */
+function TimerBar({ startedAt, durationMs }: { startedAt: number; durationMs: number }) {
   const [pct, setPct] = useState(0)
   useEffect(() => {
     let raf = 0
     const tick = () => {
-      setPct(Math.min(100, (performance.now() - startedAt) / 100))
+      setPct(Math.min(100, ((performance.now() - startedAt) / durationMs) * 100))
       raf = requestAnimationFrame(tick)
     }
     tick()
     return () => cancelAnimationFrame(raf)
-  }, [startedAt])
+  }, [startedAt, durationMs])
   return (
     <div className="h-1 bg-gray-100 rounded-full overflow-hidden">
       <div className="h-full bg-gradient-to-r from-green-400 via-blue-400 to-orange-400" style={{ width: `${pct}%` }} />
@@ -79,17 +82,38 @@ function TimerBar({ startedAt }: { startedAt: number }) {
 
 type Sentence = NonNullable<QuizTask['sentence']>
 
-/** A word's example sentence with the word underlined (furigana on it when `showReading`). */
-function WordSentence({ sentence, reading, showReading, size = 'text-xl' }: { sentence: Sentence; reading: string; showReading: boolean; size?: string }) {
+/** A word's example sentence with the word underlined (furigana on it when `showReading`).
+ *  `ruby` is the text around the word with `{kanji|reading}` furigana, for the result screen. */
+function WordSentence({ sentence, reading, showReading, ruby, size = 'text-xl' }: {
+  sentence: Sentence
+  reading: string
+  showReading: boolean
+  ruby?: { before: string; after: string } | null
+  size?: string
+}) {
   return (
     <div className={`${size} leading-loose`}>
-      {sentence.before}
+      {ruby ? renderFurigana(ruby.before, true) : sentence.before}
       <span className="underline decoration-2 decoration-blue-500 underline-offset-[6px] text-blue-600 font-semibold">
         <Furigana word={sentence.target} reading={reading} show={showReading} />
       </span>
-      {sentence.after}
+      {ruby ? renderFurigana(ruby.after, true) : sentence.after}
     </div>
   )
+}
+
+/** Furigana for the whole example sentence on the result screen (Japanese; other languages come back unchanged). */
+function useSentenceRuby(sentence: Sentence | null | undefined, language: string | null | undefined) {
+  const [ruby, setRuby] = useState<{ of: Sentence; before: string; after: string } | null>(null)
+  useEffect(() => {
+    if (!sentence) return
+    let live = true
+    Promise.all([sentence.before, sentence.after].map(text => invoke<string>('add_furigana', { text, language: language ?? '' })))
+      .then(([before, after]) => { if (live) setRuby({ of: sentence, before, after }) })
+      .catch(() => {})
+    return () => { live = false }
+  }, [sentence, language])
+  return ruby?.of === sentence ? ruby : null
 }
 
 /** A sentence with the pattern marked, or with a blank where it goes (`fill` fills the blank). */
@@ -249,7 +273,7 @@ export function ReviewQuiz({ task, submitting, onAnswer }: {
 
       {task.placement && phase === 'answer' && <p className="text-xs text-center text-gray-500">{t('quiz.levelCheckHint')}</p>}
 
-      {showTimer && <TimerBar startedAt={startedAt} />}
+      {showTimer && <TimerBar startedAt={startedAt} durationMs={task.time_limit_ms || 10000} />}
 
       {phase === 'intro' && (
         <button type="button" className={primaryBtn} onClick={() => { setPhase('answer'); setStartedAt(performance.now()) }}>
@@ -319,6 +343,7 @@ export function QuizVerdictView({ task, result, details, onNext, onOverride, ove
   const [showDetails, setShowDetails] = useState(false)
   const chosenLabel = v.chosen === NONE_ANSWER ? t('quiz.noneOfThese') : v.chosen === 'true' ? `✓ ${t('quiz.right')}` : v.chosen === 'false' ? `✕ ${t('quiz.wrong')}` : v.chosen
   const isTf = task.kind === 'intro_tf' || task.kind === 'true_false'
+  const ruby = useSentenceRuby(task.grammar ? null : task.sentence, result.card?.language)
 
   return (
     <div className="flex flex-col gap-3 w-full max-w-sm mx-auto anim-fade">
@@ -328,7 +353,7 @@ export function QuizVerdictView({ task, result, details, onNext, onOverride, ove
         <div className="text-sm text-gray-500">{task.meaning}</div>
         {!task.grammar && task.sentence && (
           <div className="mt-2">
-            <WordSentence sentence={task.sentence} reading={task.reading} showReading size="text-base" />
+            <WordSentence sentence={task.sentence} reading={task.reading} showReading ruby={ruby} size="text-base" />
           </div>
         )}
         {(task.kind === 'grammar_meaning' || task.kind === 'grammar_gap') && task.sentence && (

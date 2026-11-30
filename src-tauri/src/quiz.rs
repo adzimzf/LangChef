@@ -4,7 +4,7 @@
 //! The answer is checked here and correctness, answer time and hints are turned into the FSRS grade.
 
 use crate::db::open_db;
-use crate::grammar_review::{generate_card_back, parse_grammar_detail, GrammarDetail, GrammarExample, ITEM_GRAMMAR};
+use crate::grammar_review::{generate_card_back, parse_grammar_detail, set_setting, setting, GrammarDetail, GrammarExample, ITEM_GRAMMAR};
 use crate::locale::{app_error, effective_detail_sql, explain_lang};
 use crate::srs::{
     apply_session_grade, ensure_study, fetch_review_item, format_next_review_minutes,
@@ -48,9 +48,20 @@ const HARD_OPTIONS: usize = 2;
 const OVERRIDES_PER_DAY: i64 = 1;
 /// Past answers needed before the user's own usual time replaces the default.
 const MIN_TIMING_SAMPLES: usize = 8;
-/// Share of word cards (0–255 of 256) whose questions show the word underlined in one of its
-/// example sentences instead of on its own; picked per card per day.
-const SENTENCE_SHARE: u8 = 128;
+/// Default share (percent) of word cards whose questions show the word underlined in one of its
+/// example sentences instead of on its own; picked per card per day. Set in Settings → Review.
+const SENTENCE_SHARE_DEFAULT: i64 = 50;
+const SENTENCE_SHARE_MIN: i64 = 10;
+const SENTENCE_SHARE_MAX: i64 = 100;
+const SENTENCE_SHARE_KEY: &str = "sentence_share";
+/// Time limit = this × (usual answer time + time to read the question's text).
+const TIME_LIMIT_FACTOR: i64 = 2;
+/// Reading allowance per character of question text: Chinese characters, kana and Japanese
+/// punctuation read slower than Latin letters.
+const READ_MS_PER_CJK: i64 = 150;
+const READ_MS_PER_CHAR: i64 = 40;
+/// A right answer within this share (percent) of the time limit counts as fast.
+const FAST_PCT: i64 = 30;
 /// Example sentences (containing the word) every word card should have; fewer → topped up by AI.
 pub const MIN_EXAMPLES: usize = 4;
 
@@ -222,6 +233,13 @@ pub struct QuizTask {
     /// `db_add_examples` for the rest in the background.
     #[serde(default)]
     pub examples_needed: bool,
+    /// Time for this question (ms), longer when there is more text to read. The timer bar fills
+    /// over it; the grade looks at the share of it the answer used.
+    #[serde(default)]
+    pub time_limit_ms: i64,
+    /// The part of the time limit given for reading the question's text.
+    #[serde(skip_serializing, default)]
+    read_ms: i64,
     #[serde(skip_serializing, default)]
     answer: String,
     /// Find the mistake: the corrected chunk.
@@ -252,6 +270,8 @@ impl QuizTask {
             grammar: None,
             placement: false,
             examples_needed: false,
+            time_limit_ms: 0,
+            read_ms: 0,
             answer: detail.meaning.clone(),
             fix: String::new(),
             statement_true: false,
@@ -461,10 +481,32 @@ fn usable_examples(detail: &CardDetail, word: &str) -> Vec<SentenceParts> {
         .collect()
 }
 
-/// Whether the card's questions today show the word in a sentence: about half the cards each
-/// day, the same ones all day, a different half the next.
-fn in_sentence_today(card_id: &str, date: &str) -> bool {
-    blake3::hash(format!("{date}:{card_id}").as_bytes()).as_bytes()[0] < SENTENCE_SHARE
+/// Whether the card's questions today show the word in a sentence: `share_pct` percent of the
+/// cards each day, the same ones all day, a different set the next.
+fn in_sentence_today(card_id: &str, date: &str, share_pct: i64) -> bool {
+    let h = blake3::hash(format!("{date}:{card_id}").as_bytes());
+    let n = u16::from_be_bytes([h.as_bytes()[0], h.as_bytes()[1]]) as i64;
+    n * 100 < share_pct * 65536
+}
+
+/// Percent of word cards shown in an example sentence each day (Settings → Review).
+fn sentence_share(conn: &Connection) -> i64 {
+    setting(conn, SENTENCE_SHARE_KEY)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(SENTENCE_SHARE_DEFAULT)
+        .clamp(SENTENCE_SHARE_MIN, SENTENCE_SHARE_MAX)
+}
+
+#[tauri::command]
+pub fn db_get_sentence_share(app: tauri::AppHandle) -> Result<i64, String> {
+    Ok(sentence_share(&open_db(&app)?))
+}
+
+#[tauri::command]
+pub fn db_set_sentence_share(app: tauri::AppHandle, percent: i64) -> Result<i64, String> {
+    let conn = open_db(&app)?;
+    set_setting(&conn, SENTENCE_SHARE_KEY, &percent.clamp(SENTENCE_SHARE_MIN, SENTENCE_SHARE_MAX).to_string())?;
+    Ok(sentence_share(&conn))
 }
 
 fn draft_text(conn: &Connection, id: &str) -> Result<Option<String>, String> {
@@ -544,7 +586,7 @@ fn build_task(conn: &Connection, card: &ReviewItem, meaning_just_shown: bool, rn
     // word underlined in a sentence on the days the card is picked. The translation stays hidden
     // until the answer.
     let sentence_kinds = [KIND_CHOICE, KIND_TRUE_FALSE, KIND_RECALL, KIND_READING];
-    if kind == KIND_CONTEXT || (sentence_kinds.contains(&kind) && in_sentence_today(&card.id, &today())) {
+    if kind == KIND_CONTEXT || (sentence_kinds.contains(&kind) && in_sentence_today(&card.id, &today(), sentence_share(conn))) {
         task.sentence = sentence;
     }
     let correct = QuizOption { text: detail.meaning.clone(), item_id: Some(card.id.clone()) };
@@ -759,13 +801,17 @@ fn load_task(conn: &Connection, study_id: i64, card_id: &str) -> Result<Option<Q
 pub(crate) fn issue_task(conn: &Connection, study_id: i64, card: &ReviewItem) -> Result<QuizTask, String> {
     match load_task(conn, study_id, &card.id)? {
         // Cards without a quiz are re-checked each time: a meaning or more cards may have been added since.
-        Some(task) if task.kind != KIND_NEEDS_MEANING && task.kind != KIND_CLASSIC => Ok(task),
+        Some(mut task) if task.kind != KIND_NEEDS_MEANING && task.kind != KIND_CLASSIC => {
+            set_time_limit(conn, &mut task, card.language.as_deref().unwrap_or(""));
+            Ok(task)
+        }
         _ => store_new_task(conn, study_id, card, false),
     }
 }
 
 fn store_new_task(conn: &Connection, study_id: i64, card: &ReviewItem, meaning_just_shown: bool) -> Result<QuizTask, String> {
-    let task = build_task(conn, card, meaning_just_shown, &mut rand::thread_rng())?;
+    let mut task = build_task(conn, card, meaning_just_shown, &mut rand::thread_rng())?;
+    set_time_limit(conn, &mut task, card.language.as_deref().unwrap_or(""));
     let json = serde_json::to_string(&StoredTask(&task)).map_err(|e| e.to_string())?;
     conn.execute(
         "UPDATE study_card SET task = ?1 WHERE study_id = ?2 AND review_item_id = ?3",
@@ -791,7 +837,7 @@ impl Serialize for StoredTask<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let t = self.0;
-        let mut st = s.serialize_struct("QuizTask", 17)?;
+        let mut st = s.serialize_struct("QuizTask", 19)?;
         st.serialize_field("kind", &t.kind)?;
         st.serialize_field("word", &t.word)?;
         st.serialize_field("reading", &t.reading)?;
@@ -808,6 +854,8 @@ impl Serialize for StoredTask<'_> {
         st.serialize_field("fix", &t.fix)?;
         st.serialize_field("statement_true", &t.statement_true)?;
         st.serialize_field("easy_allowed", &t.easy_allowed)?;
+        st.serialize_field("time_limit_ms", &t.time_limit_ms)?;
+        st.serialize_field("read_ms", &t.read_ms)?;
         st.end()
     }
 }
@@ -832,11 +880,36 @@ fn default_usual_ms(kind: &str) -> i64 {
     }
 }
 
-/// The user's median answer time for this kind of question (correct, unhinted answers).
+/// Time to read the question's text: the sentence around the word or pattern, and the
+/// translation where the question shows it.
+fn read_ms(task: &QuizTask) -> i64 {
+    let Some(s) = &task.sentence else { return 0 };
+    let shows_translation = task.kind == KIND_GRAMMAR_GAP || task.kind == KIND_GRAMMAR_MISTAKE;
+    let translation = if shows_translation { s.translation.as_str() } else { "" };
+    [s.before.as_str(), s.after.as_str(), translation]
+        .iter()
+        .flat_map(|t| t.chars())
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if is_cjk(c) || ('\u{3000}'..='\u{30FF}').contains(&c) { READ_MS_PER_CJK } else { READ_MS_PER_CHAR })
+        .sum()
+}
+
+/// Gives a question its time limit (kept once set): twice the user's usual time for this kind of
+/// question plus the time to read its text.
+fn set_time_limit(conn: &Connection, task: &mut QuizTask, language: &str) {
+    if task.time_limit_ms > 0 || task.kind == KIND_NEEDS_MEANING || task.kind == KIND_CLASSIC {
+        return;
+    }
+    task.read_ms = read_ms(task);
+    task.time_limit_ms = TIME_LIMIT_FACTOR * (usual_ms(conn, language, &task.kind) + task.read_ms);
+}
+
+/// The user's median answer time for this kind of question (correct, unhinted answers), without
+/// the time given for reading the question's text.
 fn usual_ms(conn: &Connection, language: &str, kind: &str) -> i64 {
     let mut times: Vec<i64> = conn
         .prepare(
-            "SELECT elapsed_ms FROM review_answers
+            "SELECT MAX(elapsed_ms - COALESCE(read_ms, 0), 0) FROM review_answers
              WHERE task = ?1 AND COALESCE(language, '') = ?2 AND correct = 1 AND hint_used = 0
              ORDER BY answered_at DESC LIMIT 50",
         )
@@ -858,14 +931,21 @@ pub struct GradeReason {
     pub code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ms: Option<i64>,
+    /// Share of the time limit used, in percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pct: Option<i64>,
 }
 
 fn reason(code: &'static str) -> GradeReason {
-    GradeReason { code, ms: None }
+    GradeReason { code, ms: None, pct: None }
 }
 
 fn timed(code: &'static str, ms: i64) -> GradeReason {
-    GradeReason { code, ms: Some(ms) }
+    GradeReason { code, ms: Some(ms), pct: None }
+}
+
+fn time_share(code: &'static str, pct: i64) -> GradeReason {
+    GradeReason { code, ms: None, pct: Some(pct) }
 }
 
 struct GradeInput<'a> {
@@ -876,7 +956,8 @@ struct GradeInput<'a> {
     hint_used: bool,
     mature: bool,
     easy_allowed: bool,
-    usual_ms: i64,
+    /// The question's time limit: using all of it makes a right answer Hard.
+    limit_ms: i64,
     /// A level check: right means already known, wrong means it gets taught.
     placement: bool,
     guessable: bool,
@@ -907,8 +988,9 @@ fn compute_grade(g: &GradeInput) -> (&'static str, Vec<GradeReason>) {
         reasons.push(reason("used_hint"));
         return ("hard", reasons);
     }
-    if g.elapsed_ms >= g.usual_ms * 2 {
-        reasons.push(timed("slower_than_usual", g.usual_ms));
+    let pct = g.elapsed_ms * 100 / g.limit_ms.max(1);
+    if pct >= 100 {
+        reasons.push(time_share("over_time", pct));
         return ("hard", reasons);
     }
     if g.guessable {
@@ -916,9 +998,9 @@ fn compute_grade(g: &GradeInput) -> (&'static str, Vec<GradeReason>) {
         return ("hard", reasons);
     }
     reasons.push(reason("no_hints"));
-    let fast = g.elapsed_ms <= g.usual_ms * 6 / 10;
+    let fast = pct <= FAST_PCT;
     if fast && g.easy_allowed {
-        reasons.push(timed("faster_than_usual", g.usual_ms));
+        reasons.push(time_share("quick_answer", pct));
         reasons.push(reason("mature_card"));
         return ("easy", reasons);
     }
@@ -1165,7 +1247,8 @@ pub fn db_session_answer(
     }
 
     let (correct, chosen, other_id) = check_answer(&task, &answer);
-    let usual = usual_ms(&conn, &language, &task.kind);
+    let mut task = task;
+    set_time_limit(&conn, &mut task, &language);
     let elapsed_ms = answer.elapsed_ms.max(0);
     let (grade, reasons) = compute_grade(&GradeInput {
         kind: &task.kind,
@@ -1175,7 +1258,7 @@ pub fn db_session_answer(
         hint_used: answer.hint_used,
         mature: task.mature,
         easy_allowed: task.easy_allowed,
-        usual_ms: usual,
+        limit_ms: task.time_limit_ms,
         placement: task.placement,
         guessable: task.guessable,
     });
@@ -1194,12 +1277,12 @@ pub fn db_session_answer(
 
     conn.execute(
         "INSERT INTO review_answers (review_item_id, language, task, correct, dont_know, elapsed_ms, hint_used,
-            chosen, chosen_item_id, grade, easy_allowed, mature, prev_state, answered_at, placement)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            chosen, chosen_item_id, grade, easy_allowed, mature, prev_state, answered_at, placement, read_ms, time_limit_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             card_id, language, task.kind, correct, answer.dont_know, elapsed_ms, answer.hint_used,
             chosen, other_id, grade, task.easy_allowed, task.mature, prev_state,
-            chrono::Utc::now().timestamp_millis(), task.placement,
+            chrono::Utc::now().timestamp_millis(), task.placement, task.read_ms, task.time_limit_ms,
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -1242,23 +1325,23 @@ pub fn db_session_override(
 ) -> Result<AnswerResult, String> {
     let conn = open_db(&app)?;
     #[allow(clippy::type_complexity)]
-    let row: (String, String, bool, bool, i64, bool, Option<String>, bool, bool, Option<String>, bool, bool) = conn
+    let row: (String, String, bool, bool, i64, bool, Option<String>, bool, bool, Option<String>, bool, bool, i64) = conn
         .query_row(
             "SELECT review_item_id, task, correct, dont_know, elapsed_ms, hint_used, chosen_item_id,
-                    easy_allowed, mature, prev_state, overridden, placement
+                    easy_allowed, mature, prev_state, overridden, placement, COALESCE(time_limit_ms, 0)
              FROM review_answers WHERE id = ?1 AND COALESCE(language, '') = ?2",
             params![answer_id, language],
             |r| {
                 Ok((
                     r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
-                    r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?,
+                    r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| app_error("answer_gone", ""))?;
-    let (card_id, kind, correct, dont_know, elapsed_ms, hint_used, other_id, easy_allowed, mature, prev_state, overridden, placement) = row;
+    let (card_id, kind, correct, dont_know, elapsed_ms, hint_used, other_id, easy_allowed, mature, prev_state, overridden, placement, limit_ms) = row;
 
     if correct || dont_know || overridden {
         return Err(app_error("mistap_only_wrong", ""));
@@ -1269,7 +1352,8 @@ pub fn db_session_override(
     let prev_state = prev_state.ok_or_else(|| app_error("cannot_undo", ""))?;
 
     let study_id = ensure_study(&conn, &today(), &language, max_reviews, max_new_cards)?;
-    let usual = usual_ms(&conn, &language, &kind);
+    // Answers from before time limits were stored: the limit without a reading allowance.
+    let limit_ms = if limit_ms > 0 { limit_ms } else { TIME_LIMIT_FACTOR * usual_ms(&conn, &language, &kind) };
     let (grade, mut reasons) = compute_grade(&GradeInput {
         kind: &kind,
         correct: true,
@@ -1278,7 +1362,7 @@ pub fn db_session_override(
         hint_used,
         mature,
         easy_allowed,
-        usual_ms: usual,
+        limit_ms,
         placement,
         guessable: is_guessable(&kind, &serde_json::from_str::<CardState>(&prev_state).map(|s| s.state).unwrap_or_default()),
     });
@@ -1721,13 +1805,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn about_half_the_cards_show_a_sentence_each_day() {
+    fn the_chosen_share_of_cards_show_a_sentence_each_day() {
         let ids: Vec<String> = (0..1000).map(|i| format!("card{i}")).collect();
-        let picked = |date: &str| ids.iter().filter(|id| in_sentence_today(id, date)).cloned().collect::<HashSet<_>>();
-        let (a, b) = (picked("2026-11-29"), picked("2026-11-30"));
+        let picked = |date: &str, pct: i64| ids.iter().filter(|id| in_sentence_today(id, date, pct)).cloned().collect::<HashSet<_>>();
+        let (a, b) = (picked("2026-11-29", 50), picked("2026-11-30", 50));
         assert!((420..580).contains(&a.len()), "{}", a.len());
-        assert_eq!(a, picked("2026-11-29"), "the same cards all day");
+        assert_eq!(a, picked("2026-11-29", 50), "the same cards all day");
         assert_ne!(a, b, "another half the next day");
+        let few = picked("2026-11-29", 10);
+        assert!((60..140).contains(&few.len()), "{}", few.len());
+        assert!(few.is_subset(&a), "a larger share keeps the cards of a smaller one");
+        assert_eq!(picked("2026-11-29", 100).len(), 1000);
+    }
+
+    #[test]
+    fn longer_text_gets_more_time() {
+        let conn = deck();
+        let c = card("b", "先生", "review", None);
+        let mut plain = QuizTask::base(KIND_CHOICE, &c, &CardDetail::default());
+        let mut long = plain.clone();
+        long.sentence = split_sentence("毎日、先生と一緒に学校まで歩きます。", "先生", "I walk to school with my teacher every day.");
+        set_time_limit(&conn, &mut plain, "ja");
+        set_time_limit(&conn, &mut long, "ja");
+        assert_eq!(plain.time_limit_ms, 2 * default_usual_ms(KIND_CHOICE));
+        assert_eq!(long.read_ms, 16 * READ_MS_PER_CJK, "the sentence around the word, translation hidden");
+        assert_eq!(long.time_limit_ms, plain.time_limit_ms + 2 * long.read_ms);
+
+        // The grade looks at the share of the limit, so the same time is fine on a long question.
+        let mut g = input(KIND_CHOICE, true, 8000, false);
+        g.limit_ms = plain.time_limit_ms;
+        assert_eq!(compute_grade(&g).0, "hard");
+        g.limit_ms = long.time_limit_ms;
+        assert_eq!(compute_grade(&g).0, "good");
     }
 
     #[test]
@@ -1756,7 +1865,7 @@ mod tests {
             hint_used: false,
             mature,
             easy_allowed: mature && (kind == KIND_RECALL || kind == KIND_CONTEXT),
-            usual_ms: 3500,
+            limit_ms: 7000,
             placement: false,
             guessable: false,
         }
@@ -1813,7 +1922,7 @@ mod tests {
     #[test]
     fn reasons_are_codes_with_times() {
         let (_, reasons) = compute_grade(&input(KIND_RECALL, true, 8000, true));
-        assert_eq!(reasons, vec![timed("recalled_in", 8000), timed("slower_than_usual", 3500)]);
+        assert_eq!(reasons, vec![timed("recalled_in", 8000), time_share("over_time", 114)]);
         let (_, reasons) = compute_grade(&input(KIND_READING, false, 1000, true));
         assert_eq!(reasons[0], reason("reading_slip"));
     }
@@ -2002,6 +2111,8 @@ mod tests {
             grammar: None,
             placement: false,
             examples_needed: false,
+            time_limit_ms: 9000,
+            read_ms: 1200,
             answer: NONE_ANSWER.into(),
             fix: String::new(),
             statement_true: false,

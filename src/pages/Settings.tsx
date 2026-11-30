@@ -18,10 +18,10 @@ import {
 } from '@ant-design/icons'
 import GoogleDriveBackup from '../components/GoogleDriveBackup'
 import ProviderGuide from '../components/ProviderGuide'
-import { t, lang, switchExplainLang, errorText, type ExplainLang } from '../lib/i18n'
+import { t, lang, switchExplainLang, errorText, formatNumber, type ExplainLang } from '../lib/i18n'
 import { PROVIDER_PRESETS, TRANSLATION_REPORT_URL, type ProviderPreset } from '../lib/providers'
 import { readFlag, writeFlag, CHAT_HINTS_KEY, ROMAJI_KEY, ROMAJI_INPUT_KEY } from '../lib/prefs'
-import GrammarPlanSettings from '../components/GrammarPlanSettings'
+import GrammarPlanSettings, { Stepper } from '../components/GrammarPlanSettings'
 import OfflineVoiceSettings from '../components/OfflineVoiceSettings'
 import { useBackHandler } from '../lib/backNav'
 
@@ -58,10 +58,18 @@ export default function Settings() {
   const [kanaMessage, setKanaMessage] = useState('')
   const [aidsOpen, setAidsOpen] = useState(false)
   const [appVersion, setAppVersion] = useState('')
+  // Saved in the database on every change, like the grammar plan.
+  const [sentenceShare, setSentenceShare] = useState<number | null>(null)
 
   useEffect(() => {
     getVersion().then(setAppVersion).catch(() => {})
+    invoke<number>('db_get_sentence_share').then(setSentenceShare).catch(() => {})
   }, [])
+
+  function changeSentenceShare(percent: number) {
+    setSentenceShare(percent)
+    invoke<number>('db_set_sentence_share', { percent }).then(setSentenceShare).catch(() => {})
+  }
 
   // Track the last-saved values to detect changes and enable cancel
   const savedValues = useRef({ apiHost: '', apiKey: '', model: '', vocabModel: '', maxReviews: String(MAX_REVIEWS_DEFAULT), maxNewCards: String(MAX_NEW_CARDS_DEFAULT), maxDifficultWords: String(MAX_DIFFICULT_WORDS_DEFAULT), maxKnownWords: String(MAX_KNOWN_WORDS_DEFAULT), chatCustomPrompt: '' })
@@ -384,7 +392,7 @@ export default function Settings() {
               {t('settings.maxReviewsHint', { n: Math.max(1, parseInt(maxReviews, 10) || MAX_REVIEWS_DEFAULT) })}
             </p>
           </div>
-          <div className="px-4 py-3">
+          <div className="px-4 py-3 border-b border-gray-50">
             <label className="flex items-center gap-2 text-sm text-gray-500 mb-1.5">
               <BookOutlined />
               {t('settings.maxNew')}
@@ -401,6 +409,18 @@ export default function Settings() {
               {t('settings.maxNewHint', { n: Math.max(0, parseInt(maxNewCards, 10) || MAX_NEW_CARDS_DEFAULT) })}
             </p>
           </div>
+          {sentenceShare !== null && (
+            <Stepper
+              label={t('settings.sentenceShare')}
+              hint={t('settings.sentenceShareHint')}
+              value={sentenceShare}
+              onChange={changeSentenceShare}
+              min={10}
+              max={100}
+              step={10}
+              format={n => formatNumber(n / 100, { style: 'percent' })}
+            />
+          )}
         </div>
       </div>
 

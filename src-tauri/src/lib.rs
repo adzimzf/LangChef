@@ -242,6 +242,8 @@ pub fn run() {
             grammar::db_translate_grammar_item,
             grammar::db_translate_grammar_level,
             grammar_review::db_get_grammar_plan,
+            quiz::db_get_sentence_share,
+            quiz::db_set_sentence_share,
             grammar_review::db_set_grammar_plan,
             grammar_review::db_seed_grammar_level,
             grammar_review::db_add_grammar_to_review,
