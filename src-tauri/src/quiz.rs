@@ -463,12 +463,29 @@ fn reading_distractors(reading: &str, candidates: &[Candidate], n: usize, rng: &
         .collect()
 }
 
+/// The part of a Japanese verb or い-adjective that stays the same when it is conjugated
+/// (下がる → 下が), when the word has a kanji in front of its final kana.
+fn conjugation_stem(word: &str) -> Option<&str> {
+    let mut chars = word.chars();
+    let last = chars.next_back()?;
+    let stem = chars.as_str();
+    let ends_like_verb = "るくぐすつぬぶむうい".contains(last);
+    (ends_like_verb && stem.chars().any(is_cjk)).then_some(stem)
+}
+
 fn split_sentence(example: &str, word: &str, translation: &str) -> Option<SentenceParts> {
-    let at = example.find(word)?;
+    // The word as written, else its conjugated form (examples often say 下がります for 下がる).
+    let (at, target) = match example.find(word) {
+        Some(at) => (at, word),
+        None => {
+            let stem = conjugation_stem(word)?;
+            (example.find(stem)?, stem)
+        }
+    };
     Some(SentenceParts {
         before: example[..at].to_string(),
-        target: word.to_string(),
-        after: example[at + word.len()..].to_string(),
+        target: target.to_string(),
+        after: example[at + target.len()..].to_string(),
         translation: translation.to_string(),
     })
 }
@@ -837,7 +854,7 @@ impl Serialize for StoredTask<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let t = self.0;
-        let mut st = s.serialize_struct("QuizTask", 19)?;
+        let mut st = s.serialize_struct("QuizTask", 20)?;
         st.serialize_field("kind", &t.kind)?;
         st.serialize_field("word", &t.word)?;
         st.serialize_field("reading", &t.reading)?;
@@ -856,6 +873,7 @@ impl Serialize for StoredTask<'_> {
         st.serialize_field("easy_allowed", &t.easy_allowed)?;
         st.serialize_field("time_limit_ms", &t.time_limit_ms)?;
         st.serialize_field("read_ms", &t.read_ms)?;
+        st.serialize_field("result_read_ms", &result_read_ms(t))?;
         st.end()
     }
 }
@@ -887,6 +905,18 @@ fn read_ms(task: &QuizTask) -> i64 {
     let shows_translation = task.kind == KIND_GRAMMAR_GAP || task.kind == KIND_GRAMMAR_MISTAKE;
     let translation = if shows_translation { s.translation.as_str() } else { "" };
     [s.before.as_str(), s.after.as_str(), translation]
+        .iter()
+        .flat_map(|t| t.chars())
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if is_cjk(c) || ('\u{3000}'..='\u{30FF}').contains(&c) { READ_MS_PER_CJK } else { READ_MS_PER_CHAR })
+        .sum()
+}
+
+/// Time to read the result screen when it moves on by itself after a right answer: the whole
+/// sentence (with its furigana) and its translation, so a long sentence stays up longer.
+fn result_read_ms(task: &QuizTask) -> i64 {
+    let Some(s) = &task.sentence else { return 0 };
+    [s.before.as_str(), s.target.as_str(), s.after.as_str(), s.translation.as_str()]
         .iter()
         .flat_map(|t| t.chars())
         .filter(|c| !c.is_whitespace())
@@ -1837,6 +1867,14 @@ mod tests {
         assert_eq!(compute_grade(&g).0, "hard");
         g.limit_ms = long.time_limit_ms;
         assert_eq!(compute_grade(&g).0, "good");
+    }
+
+    #[test]
+    fn conjugated_example_still_shows_the_word_in_a_sentence() {
+        let p = split_sentence("毎日駅で電車を降ります。", "降りる", "m").unwrap();
+        assert_eq!((p.before.as_str(), p.target.as_str(), p.after.as_str()), ("毎日駅で電車を", "降り", "ます。"));
+        assert!(split_sentence("犬が好きです。", "食べる", "m").is_none());
+        assert!(split_sentence("ここにいる。", "いる", "m").is_some(), "exact match still wins");
     }
 
     #[test]
