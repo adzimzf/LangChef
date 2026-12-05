@@ -60,6 +60,12 @@ const TIME_LIMIT_FACTOR: i64 = 2;
 /// punctuation read slower than Latin letters.
 const READ_MS_PER_CJK: i64 = 150;
 const READ_MS_PER_CHAR: i64 = 40;
+/// The result screen is studied, not just scanned: the learner reads the whole sentence, its
+/// furigana and the translation, so the allowance per character is higher than for a question.
+const RESULT_MS_PER_CJK: i64 = 250;
+const RESULT_MS_PER_CHAR: i64 = 60;
+/// Longest extra time the result screen adds before it moves on by itself.
+const RESULT_READ_MAX_MS: i64 = 15_000;
 /// A right answer within this share (percent) of the time limit counts as fast.
 const FAST_PCT: i64 = 30;
 /// Example sentences (containing the word) every word card should have; fewer → topped up by AI.
@@ -916,12 +922,13 @@ fn read_ms(task: &QuizTask) -> i64 {
 /// sentence (with its furigana) and its translation, so a long sentence stays up longer.
 fn result_read_ms(task: &QuizTask) -> i64 {
     let Some(s) = &task.sentence else { return 0 };
-    [s.before.as_str(), s.target.as_str(), s.after.as_str(), s.translation.as_str()]
+    let ms: i64 = [s.before.as_str(), s.target.as_str(), s.after.as_str(), s.translation.as_str()]
         .iter()
         .flat_map(|t| t.chars())
         .filter(|c| !c.is_whitespace())
-        .map(|c| if is_cjk(c) || ('\u{3000}'..='\u{30FF}').contains(&c) { READ_MS_PER_CJK } else { READ_MS_PER_CHAR })
-        .sum()
+        .map(|c| if is_cjk(c) || ('\u{3000}'..='\u{30FF}').contains(&c) { RESULT_MS_PER_CJK } else { RESULT_MS_PER_CHAR })
+        .sum();
+    ms.min(RESULT_READ_MAX_MS)
 }
 
 /// Gives a question its time limit (kept once set): twice the user's usual time for this kind of
