@@ -454,13 +454,14 @@ export function QuizVerdictView({ task, result, details, onNext, onOverride, ove
 }
 
 /** Moves on after a correct answer unless the user touches the result screen.
- *  `active` is true while it is counting down, so the screen can hide its manual buttons. */
-export function useAutoAdvance(result: AnswerResult | null, onNext: () => void, delayMs = 1500) {
+ *  `active` is true while it is counting down, so the screen can hide its manual buttons.
+ *  `enabled` is false for questions with a sentence: the user taps Next once they've read it. */
+export function useAutoAdvance(result: AnswerResult | null, onNext: () => void, enabled = true, delayMs = 1500) {
   const next = useRef(onNext)
   next.current = onNext
   // The result the user chose to stay on; derived per result so the buttons never flash in.
   const [stayed, setStayed] = useState<AnswerResult | null>(null)
-  const auto = !!result && result.verdict.correct && result.verdict.grade !== 'hard'
+  const auto = enabled && !!result && result.verdict.correct && result.verdict.grade !== 'hard'
   const active = auto && stayed !== result
   useEffect(() => {
     if (!active) return
