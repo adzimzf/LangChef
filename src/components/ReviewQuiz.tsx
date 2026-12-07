@@ -455,7 +455,7 @@ export function QuizVerdictView({ task, result, details, onNext, onOverride, ove
 
 /** Moves on after a correct answer unless the user touches the result screen.
  *  `active` is true while it is counting down, so the screen can hide its manual buttons. */
-export function useAutoAdvance(result: AnswerResult | null, onNext: () => void, extraMs = 0, baseMs = 2500) {
+export function useAutoAdvance(result: AnswerResult | null, onNext: () => void, extraMs = 0, baseMs = 1500) {
   const delayMs = baseMs + extraMs
   const next = useRef(onNext)
   next.current = onNext
