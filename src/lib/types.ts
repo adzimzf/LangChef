@@ -87,8 +87,6 @@ export type QuizTask = {
   examples_needed: boolean
   /** Time for this question (ms), longer for more text; the timer bar fills over it. */
   time_limit_ms: number
-  /** Extra time (ms) to read the result screen's sentence and translation before it moves on by itself. */
-  result_read_ms: number
 }
 
 export type QuizAnswer = {

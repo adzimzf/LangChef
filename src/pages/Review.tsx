@@ -390,7 +390,7 @@ export default function Review() {
     if (answerResult) applyProgress(answerResult)
   }
 
-  const autoAdvance = useAutoAdvance(answerResult, handleNext, currentTask?.result_read_ms ?? 0)
+  const autoAdvance = useAutoAdvance(answerResult, handleNext, !currentTask?.sentence)
 
   // End-of-session numbers come from Rust; refresh whenever the queue runs out
   useEffect(() => {
