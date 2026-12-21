@@ -381,8 +381,6 @@
   "home.review": "Review Words",
   "home.reviewDesc": "{mastered}/{total} mastered",
   "home.stats": "Your Stats",
-  "home.statsDesc_one": "{count} session today",
-  "home.statsDesc_other": "{count} sessions today",
   "home.streak_one": "day streak",
   "home.streak_other": "day streak",
   "home.tagline": "Your daily language practice",
@@ -1004,5 +1002,10 @@
   "word.searchPlaceholder": "Search by word…",
   "word.showing": "Showing {shown} of {total} · scroll for more",
   "word.state": "Stage",
-  "word.statsLine": "S {s}d · D {d} · R {r}"
+  "word.statsLine": "S {s}d · D {d} · R {r}",
+  "common.previous": "Previous",
+  "stats.timeCalendar": "Time per day",
+  "stats.viewMonth": "Month",
+  "stats.viewWeek": "Week",
+  "stats.timeTotal": "Total: {time}"
 }

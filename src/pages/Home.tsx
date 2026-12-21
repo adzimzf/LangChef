@@ -5,7 +5,6 @@ import {
   MessageOutlined,
   BookOutlined,
   FireOutlined,
-  ThunderboltOutlined,
   RightOutlined,
   UnorderedListOutlined,
   ReadOutlined,
@@ -35,7 +34,6 @@ export default function Home() {
     streak: 0,
     mastered: 0,
     total: 0,
-    sessionsToday: 0,
     knownWords: 0,
   })
 
@@ -54,16 +52,11 @@ export default function Home() {
         ])
         const streak = computeStreakFromActivity(activityRows)
         const mastered = reviewItems.filter((c) => c.state === 'review').length
-        const today = todayKey()
-        const sessionsToday = activityRows
-          .filter(a => a.date === today)
-          .reduce((sum, a) => sum + a.count, 0)
 
         setStats({
           streak,
           mastered,
           total: reviewItems.length,
-          sessionsToday,
           knownWords: mastered,
         })
       } catch (e) {
@@ -123,14 +116,6 @@ export default function Home() {
       color: 'bg-indigo-500',
       onClick: () => navigate('/grammar'),
     },
-    {
-      key: 'telemetry',
-      icon: <ThunderboltOutlined className="text-xl" />,
-      label: t('home.stats'),
-      desc: t('home.statsDesc', { count: stats.sessionsToday }),
-      color: 'bg-purple-500',
-      onClick: () => navigate('/stats'),
-    },
   ]
 
   return (
@@ -141,7 +126,11 @@ export default function Home() {
       </div>
 
       {/* Hero section */}
-      <div className="anim-hero rounded-2xl p-5 text-white">
+      <button
+        type="button"
+        onClick={() => navigate('/stats')}
+        className="anim-hero rounded-2xl p-5 text-white w-full text-left block active:scale-[.985] transition-transform"
+      >
         <h2 className="text-xl font-bold mb-1">LangChef</h2>
         <p className="text-blue-100 text-sm mb-4">{t('home.tagline')}</p>
         <div className="flex gap-4">
@@ -156,7 +145,7 @@ export default function Home() {
             <span className="text-blue-200 text-sm">{t('home.knownWords', { count: stats.knownWords })}</span>
           </div>
         </div>
-      </div>
+      </button>
 
       {/* Quick actions */}
       <div className="space-y-2 anim-stagger">

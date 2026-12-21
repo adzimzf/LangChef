@@ -14,6 +14,7 @@ import {
 import TimeRangeFilter from '../components/stats/TimeRangeFilter'
 import StreakCard from '../components/stats/StreakCard'
 import ActiveTimeCard from '../components/stats/ActiveTimeCard'
+import ActiveTimeCalendar from '../components/stats/ActiveTimeCalendar'
 import StatsSkeleton from '../components/stats/StatsSkeleton'
 import { t, locale } from '../lib/i18n'
 import type { JlptStats } from '../lib/types'
@@ -44,6 +45,7 @@ export default function UserStats() {
   const saved = (typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null) as TimeRange | null
   const [timeRange, setTimeRange] = useState<TimeRange>(saved || 'weekly')
   const [activity, setActivity] = useState<ActivityRow[]>([])
+  const [showTimeCalendar, setShowTimeCalendar] = useState(false)
   const [activeTime, setActiveTime] = useState<ActiveTimeRow[]>([])
   const [reviewItems, setReviewItems] = useState<ReviewItem[]>([])
   const [feedbackList, setFeedbackList] = useState<Feedback[]>([])
@@ -284,7 +286,7 @@ export default function UserStats() {
           {/* Hero Section */}
           <div className="grid grid-cols-2 gap-3">
             <StreakCard streak={streak} longestStreak={longestStreak} recentActivity={recentActivity} />
-            <ActiveTimeCard todaySeconds={todaySeconds} avgSeconds={avgSeconds} trend={timeTrend} />
+            <ActiveTimeCard todaySeconds={todaySeconds} avgSeconds={avgSeconds} trend={timeTrend} onClick={() => setShowTimeCalendar(true)} />
           </div>
 
           {/* Activity Section */}
@@ -325,6 +327,7 @@ export default function UserStats() {
           )}
         </>
       )}
+      {showTimeCalendar && <ActiveTimeCalendar onClose={() => setShowTimeCalendar(false)} />}
     </div>
   )
 }
