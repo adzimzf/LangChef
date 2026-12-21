@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { invoke } from '@tauri-apps/api/core'
 import { CloseOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons'
 import { type ActiveTimeRow, localDateKey, todayKey, formatActiveTime } from '../../lib/stats'
@@ -59,12 +60,13 @@ export default function ActiveTimeCalendar({ onClose }: { onClose: () => void })
     ? formatDate(anchor, { month: 'long', year: 'numeric' })
     : `${formatDate(first, { day: 'numeric', month: 'short' })} – ${formatDate(last, { day: 'numeric', month: 'short' })}`
 
-  return (
-    <div className="anim-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/40" onClick={onClose}>
+  // In a portal above the bottom tab bar (z-50), which would otherwise cover the sheet's lower part.
+  return createPortal(
+    <div className="anim-backdrop fixed inset-0 z-[60] flex items-end justify-center bg-black/40" onClick={onClose}>
       <div
         role="dialog"
         aria-label={t('stats.timeCalendar')}
-        className="anim-sheet w-full max-w-lg bg-white rounded-t-2xl p-5 space-y-3 safe-bottom"
+        className="anim-sheet w-full max-w-lg bg-white rounded-t-2xl p-5 space-y-3 safe-bottom max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -119,6 +121,7 @@ export default function ActiveTimeCalendar({ onClose }: { onClose: () => void })
           })}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
