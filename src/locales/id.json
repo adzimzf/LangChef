@@ -381,8 +381,6 @@
   "home.review": "Ulas Kata",
   "home.reviewDesc": "{mastered}/{total} dikuasai",
   "home.stats": "Statistik Anda",
-  "home.statsDesc_one": "{count} sesi hari ini",
-  "home.statsDesc_other": "{count} sesi hari ini",
   "home.streak_one": "hari berturut-turut",
   "home.streak_other": "hari berturut-turut",
   "home.tagline": "Latihan bahasa harian Anda",
@@ -1004,5 +1002,10 @@
   "word.searchPlaceholder": "Cari kata…",
   "word.showing": "Menampilkan {shown} dari {total} · gulir untuk lainnya",
   "word.state": "Tahap",
-  "word.statsLine": "S {s} hr · K {d} · U {r}"
+  "word.statsLine": "S {s} hr · K {d} · U {r}",
+  "common.previous": "Sebelumnya",
+  "stats.timeCalendar": "Waktu per hari",
+  "stats.viewMonth": "Bulan",
+  "stats.viewWeek": "Minggu",
+  "stats.timeTotal": "Total: {time}"
 }

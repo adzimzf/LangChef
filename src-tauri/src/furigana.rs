@@ -59,6 +59,50 @@ impl FuriganaAnnotator {
         result
     }
 
+    /// Furigana for `before + target + after` read as ONE sentence (so readings fit the context),
+    /// returned split at the same places. A token that straddles a boundary is annotated piece by piece.
+    pub fn annotate_parts(&mut self, parts: [&str; 3]) -> [String; 3] {
+        let plain: [String; 3] = parts.map(strip_existing_furigana);
+        let full = plain.concat();
+        let cuts = [plain[0].len(), plain[0].len() + plain[1].len()];
+        let region = |at: usize| cuts.iter().filter(|c| **c <= at).count();
+        let tokens: Vec<(usize, usize, String, Option<String>)> = match self.tokenizer.tokenize(&full) {
+            Ok(tokens) => tokens
+                .into_iter()
+                .map(|mut token| {
+                    let reading = token.get("reading").filter(|r| *r != "*" && !r.is_empty()).map(katakana_to_hiragana);
+                    (token.byte_start, token.byte_end, token.surface.to_string(), reading)
+                })
+                .collect(),
+            Err(_) => return plain,
+        };
+
+        let mut out = [String::new(), String::new(), String::new()];
+        let mut pos = 0;
+        for (start, end, surface, reading) in tokens {
+            if start > pos {
+                out[region(pos)].push_str(&full[pos..start]);
+            }
+            pos = end;
+            let straddles = cuts.iter().any(|c| start < *c && *c < end);
+            if straddles {
+                let mut from = start;
+                for cut in cuts.iter().copied().filter(|c| start < *c && *c < end).chain([end]) {
+                    out[region(from)].push_str(&self.annotate(&full[from..cut]));
+                    from = cut;
+                }
+            } else if let (Some(reading), true) = (reading, has_kanji(&surface)) {
+                out[region(start)].push_str(&annotate_kanji_only(&surface, &reading));
+            } else {
+                out[region(start)].push_str(&surface);
+            }
+        }
+        if pos < full.len() {
+            out[region(pos)].push_str(&full[pos..]);
+        }
+        out
+    }
+
     /// (surface, kana reading if known, is a particle) for each token, for romaji.
     pub fn readings(&mut self, text: &str) -> Vec<(String, Option<String>, bool)> {
         let plain = strip_existing_furigana(text);
@@ -358,7 +402,7 @@ fn is_hiragana(ch: char) -> bool {
     matches!(ch, '\u{3040}'..='\u{309F}')
 }
 
-fn has_kanji(text: &str) -> bool {
+pub fn has_kanji(text: &str) -> bool {
     text.chars().any(is_kanji)
 }
 

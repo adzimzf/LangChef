@@ -6,14 +6,15 @@ interface Props {
   todaySeconds: number
   avgSeconds: number
   trend: 'up' | 'down' | 'flat'
+  onClick?: () => void
 }
 
-export default function ActiveTimeCard({ todaySeconds, avgSeconds, trend }: Props) {
+export default function ActiveTimeCard({ todaySeconds, avgSeconds, trend, onClick }: Props) {
   const TrendIcon = trend === 'up' ? CaretUpOutlined : trend === 'down' ? CaretDownOutlined : MinusOutlined
   const trendColor = trend === 'up' ? 'text-green-500' : trend === 'down' ? 'text-red-500' : 'text-gray-400'
 
   return (
-    <div className="bg-white rounded-xl p-4 shadow-sm">
+    <button type="button" onClick={onClick} className="bg-white rounded-xl p-4 shadow-sm text-left w-full active:scale-[.985] transition-transform">
       <div className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-blue-50 text-blue-500 text-lg mb-2">
         <ClockCircleOutlined />
       </div>
@@ -29,6 +30,6 @@ export default function ActiveTimeCard({ todaySeconds, avgSeconds, trend }: Prop
           <TrendIcon />
         </span>
       </div>
-    </div>
+    </button>
   )
 }

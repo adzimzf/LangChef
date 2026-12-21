@@ -88,56 +88,68 @@ function WordSentence({ sentence, reading, showReading, ruby, size = 'text-xl' }
   sentence: Sentence
   reading: string
   showReading: boolean
-  ruby?: { before: string; after: string } | null
+  ruby?: Ruby | null
   size?: string
 }) {
   return (
     <div className={`${size} leading-loose`}>
       {ruby ? renderFurigana(ruby.before, true) : sentence.before}
       <span className="underline decoration-2 decoration-blue-500 underline-offset-[6px] text-blue-600 font-semibold">
-        <Furigana word={sentence.target} reading={reading} show={showReading} />
+        {ruby ? renderFurigana(ruby.target, true) : <Furigana word={sentence.target} reading={reading} show={showReading} />}
       </span>
       {ruby ? renderFurigana(ruby.after, true) : sentence.after}
     </div>
   )
 }
 
-/** Furigana for the whole example sentence on the result screen (Japanese; other languages come back unchanged). */
-function useSentenceRuby(sentence: Sentence | null | undefined, language: string | null | undefined) {
-  const [ruby, setRuby] = useState<{ of: Sentence; before: string; after: string } | null>(null)
+type Ruby = { before: string; target: string; after: string }
+
+/** Furigana from Lindera for a whole sentence read as one (so readings fit the context), split
+ *  back into before / target / after. Text without kanji (other languages) comes back unchanged. */
+function useRubyParts(before: string | undefined, target: string | undefined, after: string | undefined): Ruby | null {
+  const [ruby, setRuby] = useState<(Ruby & { key: string }) | null>(null)
+  const key = before === undefined ? '' : JSON.stringify([before, target, after])
   useEffect(() => {
-    if (!sentence) return
+    if (!key) return
     let live = true
-    Promise.all([sentence.before, sentence.after].map(text => invoke<string>('add_furigana', { text, language: language ?? '' })))
-      .then(([before, after]) => { if (live) setRuby({ of: sentence, before, after }) })
+    invoke<string[]>('add_furigana_parts', { before, target, after })
+      .then(([b, tg, a]) => { if (live) setRuby({ key, before: b, target: tg, after: a }) })
       .catch(() => {})
     return () => { live = false }
-  }, [sentence, language])
-  return ruby?.of === sentence ? ruby : null
+  }, [key])
+  return ruby && ruby.key === key ? ruby : null
+}
+
+/** Furigana for the example sentence on the result screen. `fill` fills a grammar gap. */
+function useSentenceRuby(sentence: Sentence | null | undefined, fill?: string) {
+  return useRubyParts(sentence?.before, fill ?? sentence?.target, sentence?.after)
 }
 
 /** A sentence with the pattern marked, or with a blank where it goes (`fill` fills the blank). */
-function GrammarSentence({ sentence, fill }: { sentence: Sentence; fill?: string }) {
+function GrammarSentence({ sentence, fill, ruby }: { sentence: Sentence; fill?: string; ruby?: Ruby | null }) {
   const target = fill ?? sentence.target
   return (
     <div className="text-xl leading-loose">
-      {sentence.before}
+      {ruby ? renderFurigana(ruby.before, true) : sentence.before}
       {target
-        ? <mark className="bg-blue-50 text-blue-600 rounded px-1">{target}</mark>
+        ? <mark className="bg-blue-50 text-blue-600 rounded px-1">{ruby ? renderFurigana(ruby.target, true) : target}</mark>
         : <span className="inline-block min-w-[4.5rem] mx-0.5 border-b-2 border-blue-400">{'\u00a0'}</span>}
-      {sentence.after}
+      {ruby ? renderFurigana(ruby.after, true) : sentence.after}
     </div>
   )
 }
 
 function Highlighted({ sentence, target }: { sentence: string; target: string }) {
   const at = target ? sentence.indexOf(target) : -1
-  if (at < 0) return <>{sentence}</>
+  const before = at < 0 ? sentence : sentence.slice(0, at)
+  const after = at < 0 ? '' : sentence.slice(at + target.length)
+  const ruby = useRubyParts(before, at < 0 ? '' : target, after)
+  const show = (plain: string, annotated?: string) => annotated !== undefined ? renderFurigana(annotated, true) : plain
   return (
     <>
-      {sentence.slice(0, at)}
-      <mark className="bg-blue-50 text-blue-600 rounded px-0.5">{target}</mark>
-      {sentence.slice(at + target.length)}
+      {show(before, ruby?.before)}
+      {at >= 0 && <mark className="bg-blue-50 text-blue-600 rounded px-0.5">{show(target, ruby?.target)}</mark>}
+      {show(after, ruby?.after)}
     </>
   )
 }
@@ -343,7 +355,7 @@ export function QuizVerdictView({ task, result, details, onNext, onOverride, ove
   const [showDetails, setShowDetails] = useState(false)
   const chosenLabel = v.chosen === NONE_ANSWER ? t('quiz.noneOfThese') : v.chosen === 'true' ? `✓ ${t('quiz.right')}` : v.chosen === 'false' ? `✕ ${t('quiz.wrong')}` : v.chosen
   const isTf = task.kind === 'intro_tf' || task.kind === 'true_false'
-  const ruby = useSentenceRuby(task.grammar ? null : task.sentence, result.card?.language)
+  const ruby = useSentenceRuby(task.sentence, task.kind === 'grammar_gap' ? v.correct_answer : undefined)
 
   return (
     <div className="flex flex-col gap-3 w-full max-w-sm mx-auto anim-fade">
@@ -351,14 +363,14 @@ export function QuizVerdictView({ task, result, details, onNext, onOverride, ove
         <GrammarChip task={task} />
         <Word word={task.word} reading={task.reading} showReading size="text-3xl" />
         <div className="text-sm text-gray-500">{task.meaning}</div>
-        {!task.grammar && task.sentence && (
+        {!task.grammar && task.sentence && task.kind !== 'grammar_meaning' && task.kind !== 'grammar_gap' && (
           <div className="mt-2">
             <WordSentence sentence={task.sentence} reading={task.reading} showReading ruby={ruby} size="text-base" />
           </div>
         )}
         {(task.kind === 'grammar_meaning' || task.kind === 'grammar_gap') && task.sentence && (
           <div className="mt-2">
-            <GrammarSentence sentence={task.sentence} fill={task.kind === 'grammar_gap' ? v.correct_answer : undefined} />
+            <GrammarSentence sentence={task.sentence} fill={task.kind === 'grammar_gap' ? v.correct_answer : undefined} ruby={ruby} />
           </div>
         )}
         {(!task.grammar || task.kind === 'grammar_meaning' || task.kind === 'grammar_gap' || task.kind === 'grammar_mistake') && task.sentence?.translation && (

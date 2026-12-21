@@ -47,6 +47,28 @@ fn add_furigana(
     }
 }
 
+/// Furigana for a sentence given in three pieces (before, target, after), read as one sentence.
+/// Text without kanji (Indonesian, English) comes back unchanged.
+#[tauri::command]
+fn add_furigana_parts(
+    state: tauri::State<'_, Mutex<Option<furigana::FuriganaAnnotator>>>,
+    before: String,
+    target: String,
+    after: String,
+) -> Vec<String> {
+    let plain = vec![before.clone(), target.clone(), after.clone()];
+    if !plain.iter().any(|p| furigana::has_kanji(p)) {
+        return plain;
+    }
+    match state.lock() {
+        Ok(mut guard) => match guard.as_mut() {
+            Some(annotator) => annotator.annotate_parts([&before, &target, &after]).to_vec(),
+            None => plain,
+        },
+        Err(_) => plain,
+    }
+}
+
 #[derive(serde::Serialize)]
 struct TokenWithBase {
     surface: String,
@@ -159,6 +181,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             greet,
             add_furigana,
+            add_furigana_parts,
             tokenize_japanese,
             init_lindera_dict,
             get_lindera_dict_status,
